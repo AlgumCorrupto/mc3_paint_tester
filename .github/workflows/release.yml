@@ -1,0 +1,134 @@
+name: Build and release
+
+# Exports the demo for Windows, Linux and macOS with Godot's headless exporter.
+#   * push a tag like v1.2.0  -> builds everything and publishes a GitHub release with the zips attached
+#   * run it by hand          -> builds everything and keeps the zips as workflow artifacts only
+#   * pull requests           -> build check only (artifacts, no release)
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.7"          # must match config/features in project.godot
+  GODOT_RELEASE: "stable"
+  PROJECT_NAME: mc3_paint_tester
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  export:
+    name: Export (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            preset: "Windows Desktop"
+            output: build/windows/mc3_paint_tester.exe
+          - name: linux
+            preset: "Linux"
+            output: build/linux/mc3_paint_tester.x86_64
+          - name: macos
+            preset: "macOS"
+            output: build/macos/mc3_paint_tester.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version string
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache Godot and export templates
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot-bin
+            ~/.local/share/godot/export_templates
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_RELEASE }}-templates-v1
+
+      - name: Download Godot and export templates
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-${GODOT_RELEASE}"
+          tag="${GODOT_VERSION}-${GODOT_RELEASE}"
+          mkdir -p ~/godot-bin ~/.local/share/godot/export_templates
+          curl -fsSL --retry 5 --retry-delay 5 -o /tmp/godot.zip "${base}/Godot_v${tag}_linux.x86_64.zip"
+          curl -fsSL --retry 5 --retry-delay 5 -o /tmp/templates.tpz "${base}/Godot_v${tag}_export_templates.tpz"
+          unzip -q /tmp/godot.zip -d ~/godot-bin
+          mv ~/godot-bin/Godot_v${tag}_linux.x86_64 ~/godot-bin/godot
+          chmod +x ~/godot-bin/godot
+          unzip -q /tmp/templates.tpz -d /tmp/templates
+          mv /tmp/templates/templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_RELEASE}
+
+      - name: Import project (builds the .godot cache and the class registry)
+        run: |
+          # the first headless import is known to exit non-zero on some versions, so it is retried once
+          ~/godot-bin/godot --headless --path . --import || true
+          ~/godot-bin/godot --headless --path . --import
+
+      - name: Export ${{ matrix.preset }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname '${{ matrix.output }}')"
+          ~/godot-bin/godot --headless --path . --export-release "${{ matrix.preset }}" "${{ matrix.output }}"
+          test -s "${{ matrix.output }}"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          name="${PROJECT_NAME}-${VERSION}-${{ matrix.name }}.zip"
+          if [[ "${{ matrix.name }}" == "macos" ]]; then
+            cp "${{ matrix.output }}" "dist/${name}"          # Godot already writes a zip with the .app inside
+          else
+            chmod +x build/${{ matrix.name }}/* || true
+            (cd "build/${{ matrix.name }}" && zip -r -9 "$GITHUB_WORKSPACE/dist/${name}" .)
+          fi
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PROJECT_NAME }}-${{ matrix.name }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub release
+    needs: export
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: ${{ env.PROJECT_NAME }}-*
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber

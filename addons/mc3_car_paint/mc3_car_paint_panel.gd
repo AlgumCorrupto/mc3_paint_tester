@@ -39,6 +39,10 @@ var content: VBoxContainer
 var _scroll: ScrollContainer
 var _base_picker: ColorPickerButton
 var _pano_dialog: FileDialog
+var _save_dialog: FileDialog
+var _load_dialog: FileDialog
+var _settings_status: Label
+var _pending_status := ""
 
 
 func _ready() -> void:
@@ -66,6 +70,22 @@ func _build() -> void:
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content.add_theme_constant_override("separation", 4)
 	scroll.add_child(content)
+
+	# ---- settings file ---------------------------------------------------------------
+	_header("Settings")
+	var set_row := HBoxContainer.new()
+	content.add_child(set_row)
+	var save_btn := Button.new()
+	save_btn.text = "Save settings..."
+	save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_btn.pressed.connect(func() -> void: _save_dialog.popup_centered())
+	set_row.add_child(save_btn)
+	var load_set_btn := Button.new()
+	load_set_btn.text = "Load settings..."
+	load_set_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load_set_btn.pressed.connect(func() -> void: _load_dialog.popup_centered())
+	set_row.add_child(load_set_btn)
+	_settings_status = _label(content, "", 11)
 
 	# ---- target ----------------------------------------------------------------------
 	_header("Target")
@@ -124,6 +144,21 @@ func _build() -> void:
 	_slider("Body colour scale (stop 1)", "body_color_scale", 0.05, 1.0, 0.01)
 	_slider("Metallic highlight scale", "metallic_scale", 0.5, 3.0, 0.01)
 	_slider("Gradient start", "gradient_start", 0.0, 0.9, 0.01)
+
+	# ---- gradient --------------------------------------------------------------------
+	_header("Highlight gradient (centre -> edge)")
+	_gradient_preview()
+	_slider("Gradient end", "gradient_end", 0.1, 1.0, 0.01)
+	_slider("Gradient curve (1 = linear)", "gradient_curve", 0.2, 4.0, 0.01)
+	_check("Custom gradient (replace the finish's stops)", "custom_gradient")
+	_color("Centre colour (stop 0)", "gradient_center_color")
+	_check("Middle stop", "gradient_mid_enabled")
+	_color("Middle colour", "gradient_mid_color")
+	_slider("Middle position", "gradient_mid_position", 0.0, 1.0, 0.01)
+	var reset_btn := Button.new()
+	reset_btn.text = "Reset gradient"
+	reset_btn.pressed.connect(_reset_gradient)
+	content.add_child(reset_btn)
 
 	# ---- highlights ------------------------------------------------------------------
 	_header("Highlights in the paint map")
@@ -215,6 +250,58 @@ func _build() -> void:
 	_pano_dialog.size = Vector2i(800, 520)
 	_pano_dialog.file_selected.connect(func(path: String) -> void: paint.set_panorama_from_file(path))
 	add_child(_pano_dialog)
+
+	_save_dialog = _settings_dialog(FileDialog.FILE_MODE_SAVE_FILE)
+	_save_dialog.current_file = "car_paint_settings.json"
+	_save_dialog.file_selected.connect(func(path: String) -> void:
+		_settings_status.text = ("Saved " if paint.save_settings(path) else "Could not save ") + path.get_file())
+	_load_dialog = _settings_dialog(FileDialog.FILE_MODE_OPEN_FILE)
+	_load_dialog.file_selected.connect(func(path: String) -> void:
+		_pending_status = ("Loaded " if paint.load_settings(path) else "Could not load ") + path.get_file()
+		call_deferred("_rebuild_keep_scroll"))     # sliders and pickers show the loaded values
+	_settings_status.text = _pending_status
+	_pending_status = ""
+
+
+## Strip showing the 256 entry palette the highlight sprites use (left = sprite centre, right = edge).
+## The values are the raw palette (before lighting), so dark body colours look dark here.
+func _gradient_preview() -> void:
+	var tex := paint.get_palette_texture()
+	if tex == null:
+		return
+	var tr := TextureRect.new()
+	tr.texture = tex
+	tr.custom_minimum_size = Vector2(0, 22)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	content.add_child(tr)
+	var row := HBoxContainer.new()
+	content.add_child(row)
+	var l := _label(row, "centre", 11)
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var r := _label(row, "edge (base colour)", 11)
+	r.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+
+
+func _reset_gradient() -> void:
+	paint.gradient_start = 0.0
+	paint.gradient_end = 1.0
+	paint.gradient_curve = 1.0
+	paint.custom_gradient = false
+	paint.gradient_mid_enabled = false
+	paint.gradient_mid_position = 0.5
+	call_deferred("_rebuild_keep_scroll")
+
+
+func _settings_dialog(mode: FileDialog.FileMode) -> FileDialog:
+	var d := FileDialog.new()
+	d.file_mode = mode
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.filters = PackedStringArray(["*.json ; MC3 car paint settings"])
+	d.size = Vector2i(800, 520)
+	add_child(d)
+	return d
 
 
 func _rebuild_keep_scroll() -> void:

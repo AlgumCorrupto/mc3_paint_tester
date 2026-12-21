@@ -132,7 +132,29 @@ const FALLBACK_RIG := [
 @export_range(0.05, 1.0, 0.01) var body_color_scale := 0.25
 ## SetupMetallicGradient scale; stop 0 = clamp(normalize(stop 1) * scale). The capture matches 1.5.
 @export_range(0.5, 3.0, 0.01) var metallic_scale := 1.5
+## Where the gradient leaves stop 0 (0 = at the sprite centre, higher = a flat core of stop 0 colour).
 @export_range(0.0, 0.9, 0.01) var gradient_start := 0.0
+
+# ---------------------------------------------------------------------------------------
+@export_group("Gradient")
+## Where the gradient reaches its last stop (the base colour). 1 = at the sprite edge (the game's value); lower
+## values make the highlight fade into the base colour earlier, so the glow looks tighter.
+@export_range(0.1, 1.0, 0.01) var gradient_end := 1.0
+## Shapes the blend between stops: 1 = linear (the game), above 1 keeps the centre colour longer and drops off
+## near the edge, below 1 falls off quickly at the centre.
+@export_range(0.2, 4.0, 0.01) var gradient_curve := 1.0
+## Replace the finish's gradient with your own stops: [member gradient_center_color] at the centre,
+## optionally [member gradient_mid_color], and the base colour at the edge. The finish's sprite size, intensity and
+## Fresnel values still apply.
+@export var custom_gradient := false
+## Custom gradient, stop 0 (sprite centre = the highlight colour). Used as is, like pearl_color.
+@export_color_no_alpha var gradient_center_color := Color(1.0, 0.9, 0.7)
+## Add a third stop between the centre and the edge.
+@export var gradient_mid_enabled := false
+## Custom gradient, middle stop. Scaled by [member body_color_scale] like base_color.
+@export_color_no_alpha var gradient_mid_color := Color(1.0, 0.3, 0.1)
+## Position of the middle stop between the start and the end of the gradient (0 = start, 1 = end).
+@export_range(0.0, 1.0, 0.01) var gradient_mid_position := 0.5
 
 # ---------------------------------------------------------------------------------------
 @export_group("Highlights")
@@ -340,6 +362,15 @@ func get_paint_texture() -> Texture2D:
 	return _paint_vp.get_texture()
 
 
+## The 256x1 gradient palette the highlight sprites are drawn with (index 0 = sprite centre, 255 = edge).
+## Updated in place, so a TextureRect showing it follows the settings. Raw palette values, before lighting.
+func get_palette_texture() -> Texture2D:
+	if _palette_tex == null:
+		return null
+	_update_palette()
+	return _palette_tex
+
+
 ## 256x256 environment map (rgb = reflection colour, a = reflection strength).
 func get_env_texture() -> Texture2D:
 	return _env_vp.get_texture()
@@ -386,6 +417,84 @@ func apply_to(root: Node) -> void:
 ## Re-scan the scene for OmniLight3D / SpotLight3D nodes. Happens automatically when lights are added or removed.
 func refresh_lights() -> void:
 	_lights_dirty = true
+
+
+## Properties that are not written to a settings file (scene references and the panorama image).
+const SETTINGS_SKIP := ["target", "camera", "light_sources", "panorama"]
+
+
+## All exported settings as a Dictionary that survives JSON (colours as "#rrggbbaa", vectors as arrays).
+## Scene references (target, camera, light_sources) and the panorama image are not included.
+func get_settings() -> Dictionary:
+	var out := {"format": 1}
+	for info in get_property_list():
+		var n: String = info["name"]
+		if not (info["usage"] & PROPERTY_USAGE_SCRIPT_VARIABLE) or not (info["usage"] & PROPERTY_USAGE_EDITOR):
+			continue
+		if n in SETTINGS_SKIP:
+			continue
+		var v: Variant = get(n)
+		match typeof(v):
+			TYPE_COLOR:
+				out[n] = "#" + (v as Color).to_html(true)
+			TYPE_VECTOR3:
+				out[n] = [v.x, v.y, v.z]
+			TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_DICTIONARY:
+				out[n] = v
+	return out
+
+
+## Apply a Dictionary made by get_settings(). Unknown keys are ignored, so files keep working across versions.
+func apply_settings(data: Dictionary) -> void:
+	# the paint type setter would overwrite highlight / Fresnel values loaded from the file
+	var keep_defaults: bool = data.get("apply_paint_type_defaults", apply_paint_type_defaults)
+	apply_paint_type_defaults = false
+	for n in data:
+		if n == "format" or n == "apply_paint_type_defaults" or n in SETTINGS_SKIP:
+			continue
+		var cur: Variant = get(n)
+		var v: Variant = data[n]
+		match typeof(cur):
+			TYPE_COLOR:
+				if v is String:
+					set(n, Color.from_string(v, cur))
+			TYPE_VECTOR3:
+				if v is Array and v.size() == 3:
+					set(n, Vector3(v[0], v[1], v[2]))
+			TYPE_BOOL:
+				set(n, bool(v))
+			TYPE_INT:
+				set(n, int(v))
+			TYPE_FLOAT:
+				set(n, float(v))
+			TYPE_DICTIONARY:
+				if v is Dictionary:
+					set(n, v)
+	apply_paint_type_defaults = keep_defaults
+
+
+## Write the current settings to a JSON file (any path, e.g. "user://paint.json"). Returns true on success.
+func save_settings(path: String) -> bool:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		push_warning("MC3CarPaint: could not write '%s' (error %d)." % [path, FileAccess.get_open_error()])
+		return false
+	f.store_string(JSON.stringify(get_settings(), "\t"))
+	return true
+
+
+## Load settings written by save_settings(). Returns true on success.
+func load_settings(path: String) -> bool:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		push_warning("MC3CarPaint: could not read '%s'." % path)
+		return false
+	var data: Variant = JSON.parse_string(f.get_as_text())
+	if not (data is Dictionary):
+		push_warning("MC3CarPaint: '%s' is not a settings file." % path)
+		return false
+	apply_settings(data)
+	return true
 
 
 ## A Sky that shows the current panorama with the same orientation as the reflections
@@ -801,23 +910,32 @@ func _update_lights(cam: Camera3D) -> void:
 # ---------------------------------------------------------------------------------------
 ## mcCarPaintJob::GetGradientData: the stops of the paint type's gradient as [position 0..255, colour].
 ## Stop 1 (last) is always the base colour; stop 0 depends on the type (Setup*Gradient).
+## gradient_start / gradient_end move the first / last stop, custom_gradient replaces the finish's own stops.
 func _gradient_stops() -> Array:
 	var b := Vector3(base_color.r, base_color.g, base_color.b) * body_color_scale
 	var p0 := int(round(gradient_start * 255.0))
+	var p1 := maxi(int(round(gradient_end * 255.0)), p0 + 1)
+	if custom_gradient:
+		var custom: Array = [[p0, _v3(gradient_center_color)]]
+		if gradient_mid_enabled:
+			var pm := p0 + int(round((p1 - p0) * gradient_mid_position))
+			custom.append([pm, _v3(gradient_mid_color) * body_color_scale])
+		custom.append([p1, b])
+		return custom
 	var kind: String = PAINT_TABLE[clampi(paint_type, 0, PAINT_TABLE.size() - 1)]["gradient"]
 	match kind:
 		"metallic":
 			# SetupMetallicGradient: normalize(base) * scale, clamped to 1 (Matte uses the same gradient)
-			return [[p0, (b.normalized() * metallic_scale).clamp(Vector3.ZERO, Vector3.ONE)], [255, b]]
+			return [[p0, (b.normalized() * metallic_scale).clamp(Vector3.ZERO, Vector3.ONE)], [p1, b]]
 		"pearl":
-			return [[p0, _v3(pearl_color)], [255, b]]
+			return [[p0, _v3(pearl_color)], [p1, b]]
 		"shift":
 			var c0 := _v3(color_shift_color_0) * body_color_scale
 			var c1 := _v3(color_shift_color_1) * body_color_scale
-			var mid := p0 + int(round((255 - p0) * 0.5))
-			return [[p0, c0], [mid, c1], [255, b]]
+			var mid := p0 + int(round((p1 - p0) * 0.5))
+			return [[p0, c0], [mid, c1], [p1, b]]
 	# "gloss" (Gloss and Enamel): SetupGlossGradient, 0.85 * base
-	return [[p0, b * 0.85], [255, b]]
+	return [[p0, b * 0.85], [p1, b]]
 
 
 ## mcCarPaintJob::MakeGradient: 256 entries, colour = lerp between the stops around t = i / 255.
@@ -830,13 +948,15 @@ func _palette_color(stops: Array, i: int) -> Vector3:
 		var p1: float = stops[k + 1][0]
 		if float(i) >= p0 and float(i) <= p1:
 			var u := clampf((t - p0 / 256.0) / maxf((p1 - p0) / 256.0, 0.0001), 0.0, 1.0)
+			u = pow(u, gradient_curve)
 			return (stops[k][1] as Vector3).lerp(stops[k + 1][1], u)
 	return stops[stops.size() - 1][1]
 
 
 func _update_palette() -> void:
 	var key := [paint_type, base_color, pearl_color, color_shift_color_0, color_shift_color_1,
-			body_color_scale, metallic_scale, gradient_start]
+			body_color_scale, metallic_scale, gradient_start, gradient_end, gradient_curve, custom_gradient,
+			gradient_center_color, gradient_mid_enabled, gradient_mid_color, gradient_mid_position]
 	if key == _palette_key:
 		return
 	_palette_key = key

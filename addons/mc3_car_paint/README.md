@@ -81,6 +81,7 @@ panel.content.add_child(my_extra_control)   # extend it
 | `target`, `camera`, `auto_center` | what to paint, which camera to use, where the "car" is |
 | `assign_by_material_name`, `material_shader_map`, `adopt_material_colors` | per-surface shader choice from material names |
 | `base_color`, `paint_type`, `apply_paint_type_defaults`, `pearl_color`, `color_shift_color_0/1`, `body_color_scale`, `metallic_scale`, `gradient_start` | paint |
+| `gradient_end`, `gradient_curve`, `custom_gradient`, `gradient_center_color`, `gradient_mid_enabled`, `gradient_mid_color`, `gradient_mid_position`, `get_palette_texture()` | highlight gradient (see below) |
 | `highlight_size/intensity`, `light_fade_distance`, `max_lights`, `camera_light`, `light_sources`, `auto_collect_lights`, `use_fallback_rig` | highlights in the paint map |
 | `reflection_alpha`, `panorama`, `panorama_gain`, `panorama_match_sky`, `panorama_flip_v`, `light_dot_gain`, `env_fov` | environment map |
 | `ambient`, `vertex_light_scale`, `lightN_direction/color` | vertex lighting (COLOR0), defaults are the capture's values |
@@ -88,6 +89,7 @@ panel.content.add_child(my_extra_control)   # extend it
 | `chrome_color`, `rim_chrome_color`, `exhaust_chrome_color`, `chrome_ambient_lift`, `chrome_position_weight` | chrome |
 | `glass_tint`, `glass_opacity`, `headlight_glass_*`, `brakelight_glass_*`, `headlights_on`, `brakelights_on`, `glass_position_weight`, `glass_fresnel_*` | glass |
 | `interior_color` | interior |
+| `save_settings(path)`, `load_settings(path)`, `get_settings()`, `apply_settings(dict)` | settings as JSON (colours as `#rrggbbaa`); target, camera, light_sources and the panorama image are not stored. The panel has Save / Load buttons |
 | `get_material()`, `get_chrome_material(kind)`, `get_glass_material(kind)` | the `ShaderMaterial`s (assign them to more meshes) |
 | `apply_to(node)` | paint another subtree (groups are honoured) |
 | `refresh_targets()` / `refresh_lights()` | re-scan after changing the scene |
@@ -155,6 +157,21 @@ a record in `mcCarPaintJob::sm_paintTypeInfo` (read from the constructor) and a 
 envmap contributes about 1%. The Xbox build stores Fresnel min / max / scale at half the PS2 value; Metallic matches the
 capture exactly (this also corrects the earlier guessed sprite size 1.2 / intensity 0.8 to 1.375 / 1.0).
 The ColorShift stops and the Matte / Enamel / Gloss / Pearlescent gradients are read from the code, not from a capture.
+
+### Adjusting the gradient
+The gradient is the 256 entry palette the highlight sprites are drawn with (index 0 = sprite centre, 255 = edge, the
+last stop is always the base colour). The defaults are the game's gradient for the chosen finish; all of these are
+optional and leave the game's values alone at their defaults:
+
+| Property | Effect |
+|---|---|
+| `gradient_start` | where stop 0 ends: a flat core of the centre colour |
+| `gradient_end` | where the base colour is reached (1 = sprite edge); lower = tighter glow |
+| `gradient_curve` | blend shape between stops, 1 = linear, > 1 holds the centre colour longer |
+| `custom_gradient` | replace the finish's stops with `gradient_center_color` (used as is, like `pearl_color`) -> optional `gradient_mid_color` (scaled by `body_color_scale`, at `gradient_mid_position`) -> base colour |
+| `get_palette_texture()` | the live 256x1 palette, e.g. for a preview strip (the panel has one) |
+
+The finish's sprite size, intensity and Fresnel values still apply in custom mode.
 
 ### Interior
 `shaders/interior.gdshader`: a flat, unshaded, pitch black material, double sided. In converted models it is the

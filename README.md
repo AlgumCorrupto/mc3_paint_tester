@@ -11,6 +11,17 @@
   * Three chrome test pieces (rim, ball, exhaust tube) and three glass test pieces (smoked, headlight, brakelight)
     sit next to the car, assigned through the chrome / glass groups.
 
+## Downloads
+Pre-built Windows, Linux and macOS zips are attached to each [release](../../releases). They are built by
+`.github/workflows/release.yml`: push a tag such as `v1.0.0` and the workflow exports the demo with Godot 4.7 and
+publishes the release. It can also be started by hand from the Actions tab (zips are kept as workflow artifacts).
+The macOS build is unsigned: right-click > Open the first time, or run `xattr -cr` on the app.
+
+To build locally, install the matching export templates and run
+`godot --headless --export-release "Windows Desktop" build/windows/mc3_paint_tester.exe`
+(presets are in `export_presets.cfg`: `Windows Desktop`, `Linux`, `macOS`).
+
+## Running from source
 Open the folder in Godot 4.3+ (4.2 should work), let it import the glTF, press F5.
 Drag = orbit, wheel = zoom.
 
