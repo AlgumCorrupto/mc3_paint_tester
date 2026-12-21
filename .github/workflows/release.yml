@@ -36,9 +36,9 @@ jobs:
           - name: linux
             preset: "Linux"
             output: build/linux/mc3_paint_tester.x86_64
-          - name: macos
-            preset: "macOS"
-            output: build/macos/mc3_paint_tester.zip
+          #- name: macos
+          #  preset: "macOS"
+          #  output: build/macos/mc3_paint_tester.zip
     steps:
       - uses: actions/checkout@v4
 
@@ -92,12 +92,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           name="${PROJECT_NAME}-${VERSION}-${{ matrix.name }}.zip"
-          if [[ "${{ matrix.name }}" == "macos" ]]; then
-            cp "${{ matrix.output }}" "dist/${name}"          # Godot already writes a zip with the .app inside
-          else
-            chmod +x build/${{ matrix.name }}/* || true
-            (cd "build/${{ matrix.name }}" && zip -r -9 "$GITHUB_WORKSPACE/dist/${name}" .)
-          fi
+          chmod +x build/${{ matrix.name }}/* || true
+          (cd "build/${{ matrix.name }}" && zip -r -9 "$GITHUB_WORKSPACE/dist/${name}" .)
           ls -l dist
 
       - uses: actions/upload-artifact@v4
